@@ -135,7 +135,7 @@ const normalizeData = parsed => {
     debts,
     notificationsEnabled: Boolean(parsed.notificationsEnabled),
     profileName: String(parsed.profileName || 'Рузмат').trim().slice(0, 28) || 'Рузмат',
-    cardLast4: String(parsed.cardLast4 || '4444').replace(/\\D/g, '').slice(-4).padStart(4, '0')
+    cardLast4: String(parsed.cardLast4 || '4444').replace(/\D/g, '').slice(-4).padStart(4, '0')
   };
 };
 
@@ -311,8 +311,8 @@ export default function App() {
   }
 
   function saveProfile() {
-    const cleanName = profileNameDraft.trim().replace(/\\s+/g, ' ').slice(0, 28);
-    const digits = cardLast4Draft.replace(/\\D/g, '').slice(-4);
+    const cleanName = profileNameDraft.trim().replace(/\s+/g, ' ').slice(0, 28);
+    const digits = cardLast4Draft.replace(/\D/g, '').slice(-4);
     if (!cleanName) {
       if (Platform.OS === 'web') window.alert('Напиши имя для приветствия.');
       else Alert.alert('Нужно имя', 'Напиши имя для приветствия.');
@@ -1652,7 +1652,7 @@ export default function App() {
             <Text style={styles.inputLabel}>Твоё имя</Text>
             <TextInput style={styles.input} value={profileNameDraft} onChangeText={setProfileNameDraft} placeholder="Например, Алекс" placeholderTextColor={MUTED} maxLength={28} autoCapitalize="words" returnKeyType="next" />
             <Text style={styles.inputLabel}>Последние 4 цифры виртуальной карты</Text>
-            <TextInput style={styles.input} value={cardLast4Draft} onChangeText={v => setCardLast4Draft(v.replace(/\\D/g, '').slice(0, 4))} placeholder="1234" placeholderTextColor={MUTED} keyboardType="number-pad" maxLength={4} />
+            <TextInput style={styles.input} value={cardLast4Draft} onChangeText={v => setCardLast4Draft(v.replace(/\D/g, '').slice(0, 4))} placeholder="1234" placeholderTextColor={MUTED} keyboardType="number-pad" maxLength={4} />
             <Text style={styles.smallText}>Меняется только оформление карты в MyWallet. Не вводи полный номер настоящей банковской карты.</Text>
             <Button label="Сохранить" onPress={saveProfile} />
             <Button label="Отмена" secondary onPress={() => setProfileVisible(false)} />
