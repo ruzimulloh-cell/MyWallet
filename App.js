@@ -21,9 +21,9 @@ Notifications.setNotificationHandler({
   })
 });
 
-const BG = '#10091D', CARD = '#1D1430', PURPLE = '#9B6BEE';
-const LIGHT = '#F5F0FF', MUTED = '#A99ABF', GOLD = '#E5C17B';
-const RED = '#FF718C', GREEN = '#5BE0B0';
+const BG = '#0B1412', CARD = '#14231F', PURPLE = '#54C99B';
+const LIGHT = '#F2FBF7', MUTED = '#9BB4A8', GOLD = '#E7C995';
+const RED = '#F27D88', GREEN = '#54D6A5';
 const STORAGE_KEY = 'mywallet_data_v1';
 const CATEGORIES = ['Еда', 'Транспорт', 'Покупки', 'Развлечения', 'Зарплата', 'Дом', 'Здоровье', 'Связь', 'Другое'];
 
@@ -133,7 +133,9 @@ const normalizeData = parsed => {
         : {},
     recurring,
     debts,
-    notificationsEnabled: Boolean(parsed.notificationsEnabled)
+    notificationsEnabled: Boolean(parsed.notificationsEnabled),
+    profileName: String(parsed.profileName || 'Рузмат').trim().slice(0, 28) || 'Рузмат',
+    cardLast4: String(parsed.cardLast4 || '4444').replace(/\\D/g, '').slice(-4).padStart(4, '0')
   };
 };
 
@@ -249,7 +251,9 @@ export default function App() {
     categoryBudgets: {},
     recurring: [],
     debts: [],
-    notificationsEnabled: false
+    notificationsEnabled: false,
+    profileName: 'Рузмат',
+    cardLast4: '4444'
   });
 
   const [loaded, setLoaded] = useState(false);
@@ -296,6 +300,55 @@ export default function App() {
   const [payingDebtId, setPayingDebtId] = useState(null);
 
   const homeEntrance = useRef(new Animated.Value(0)).current;
+  const [profileVisible, setProfileVisible] = useState(false);
+  const [profileNameDraft, setProfileNameDraft] = useState('Рузмат');
+  const [cardLast4Draft, setCardLast4Draft] = useState('4444');
+
+  function openProfileEditor() {
+    setProfileNameDraft(data.profileName || 'Рузмат');
+    setCardLast4Draft(data.cardLast4 || '4444');
+    setProfileVisible(true);
+  }
+
+  function saveProfile() {
+    const cleanName = profileNameDraft.trim().replace(/\\s+/g, ' ').slice(0, 28);
+    const digits = cardLast4Draft.replace(/\\D/g, '').slice(-4);
+    if (!cleanName) {
+      if (Platform.OS === 'web') window.alert('Напиши имя для приветствия.');
+      else Alert.alert('Нужно имя', 'Напиши имя для приветствия.');
+      return;
+    }
+    if (digits.length !== 4) {
+      if (Platform.OS === 'web') window.alert('Введи ровно четыре цифры.');
+      else Alert.alert('Проверь цифры', 'Введи ровно четыре цифры карты.');
+      return;
+    }
+    setData(p => ({ ...p, profileName: cleanName, cardLast4: digits }));
+    setProfileVisible(false);
+  }
+
+  function confirmAction(title, message, action) {
+    if (Platform.OS === 'web') {
+      if (window.confirm(`${title}\\n\\n${message}`)) action();
+      return;
+    }
+    Alert.alert(title, message, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Удалить', style: 'destructive', onPress: action }
+    ]);
+  }
+
+  function deleteCategory(categoryName) {
+    if (!categoryName || categoryName === 'all') return;
+    confirmAction('Удалить категорию?', `Операции категории «${categoryName}» останутся в истории, но будут перенесены в «Другое».`, () => {
+      setData(p => ({
+        ...p,
+        transactions: p.transactions.map(t => t.category === categoryName ? { ...t, category: 'Другое' } : t),
+        categoryBudgets: Object.fromEntries(Object.entries(p.categoryBudgets || {}).filter(([key]) => key !== categoryName))
+      }));
+      if (categoryFilter === categoryName) setCategoryFilter('all');
+    });
+  }
 
   const accounts = data.accounts || [];
   const balance = accounts.reduce((s, a) => s + Number(a.balance || 0), 0);
@@ -797,56 +850,58 @@ export default function App() {
   }
 
   function deleteTransaction(id) {
-    Alert.alert(
-      'Удалить операцию?',
-      'Запись исчезнет из истории, остатки счетов не изменятся.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: () => setData(p => ({
-            ...p,
-            transactions: p.transactions.filter(t => t.id !== id)
-          }))
+    confirmAction('Удалить операцию?', 'Баланс счёта, перевод, копилка и сумма долга будут пересчитаны автоматически.', () => {
+      setData(p => {
+        const tx = p.transactions.find(t => t.id === id);
+        if (!tx) return p;
+        const value = Number(tx.amount || 0);
+        let nextAccounts = [...(p.accounts || [])];
+        let nextGoals = [...(p.goals || [])];
+        let nextDebts = [...(p.debts || [])];
+
+        if (tx.type === 'income' || tx.type === 'expense') {
+          const delta = tx.type === 'income' ? -value : value;
+          nextAccounts = nextAccounts.map(a => a.id === tx.accountId
+            ? { ...a, balance: Number(a.balance || 0) + delta } : a);
+        } else if (tx.type === 'transfer') {
+          nextAccounts = nextAccounts.map(a => {
+            if (a.id === tx.fromAccountId) return { ...a, balance: Number(a.balance || 0) + value };
+            if (a.id === tx.toAccountId) return { ...a, balance: Number(a.balance || 0) - value };
+            return a;
+          });
+        } else if (tx.type === 'savings_deposit' || tx.type === 'savings_withdrawal') {
+          nextGoals = nextGoals.map(g => g.id === tx.goalId
+            ? { ...g, saved: Math.max(0, Number(g.saved || 0) + (tx.type === 'savings_deposit' ? -value : value)) }
+            : g);
         }
-      ]
-    );
+
+        if (tx.debtId) {
+          nextDebts = nextDebts.map(d => d.id === tx.debtId
+            ? { ...d, paid: Math.max(0, Number(d.paid || 0) - value) }
+            : d);
+        }
+
+        return {
+          ...p,
+          accounts: nextAccounts,
+          goals: nextGoals,
+          debts: nextDebts,
+          transactions: p.transactions.filter(t => t.id !== id)
+        };
+      });
+    });
   }
 
   function deleteGoal(id) {
-    Alert.alert(
-      'Удалить цель?',
-      'Накопленные деньги вернутся в свободный баланс.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: () => setData(p => {
-            const goal = p.goals.find(g => g.id === id);
-            if (!goal) return p;
-
-            const saved = Number(goal.saved || 0);
-            const txs = saved > 0 ? [{
-              id: Date.now().toString(),
-              type: 'savings_withdrawal',
-              amount: saved,
-              title: `Возврат при удалении цели: ${goal.title}`,
-              category: 'Копилка',
-              goalId: id,
-              date: new Date().toISOString()
-            }, ...p.transactions] : p.transactions;
-
-            return {
-              ...p,
-              goals: p.goals.filter(g => g.id !== id),
-              transactions: txs
-            };
-          })
-        }
-      ]
-    );
+    const goal = data.goals.find(g => g.id === id);
+    if (!goal) return;
+    confirmAction('Удалить копилку?', `«${goal.title}» будет удалена. ${money(goal.saved || 0)} вернутся в свободные средства; связанные записи копилки будут убраны из истории.`, () => {
+      setData(p => ({
+        ...p,
+        goals: p.goals.filter(g => g.id !== id),
+        transactions: p.transactions.filter(t => t.goalId !== id)
+      }));
+    });
   }
 
   function resetHistory() {
@@ -1578,10 +1633,32 @@ export default function App() {
           </View>
           <Text style={styles.subtitle}>Твои финансы. Твои правила.</Text>
         </View>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>MW</Text>
-        </View>
+        <TouchableOpacity style={styles.avatar} onPress={openProfileEditor} activeOpacity={0.8}>
+          <Text style={styles.avatarText}>{(data.profileName || 'Рузмат').trim().slice(0, 2).toUpperCase()}</Text>
+        </TouchableOpacity>
       </View>
+    );
+  }
+
+  function ProfileModal() {
+    return (
+      <Modal visible={profileVisible} transparent animationType="fade" onRequestClose={() => setProfileVisible(false)}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={styles.profileModalCard}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.modalTitle}>Персонализация</Text>
+              <TouchableOpacity onPress={() => setProfileVisible(false)}><Text style={styles.closeButton}>×</Text></TouchableOpacity>
+            </View>
+            <Text style={styles.inputLabel}>Твоё имя</Text>
+            <TextInput style={styles.input} value={profileNameDraft} onChangeText={setProfileNameDraft} placeholder="Например, Алекс" placeholderTextColor={MUTED} maxLength={28} autoCapitalize="words" returnKeyType="next" />
+            <Text style={styles.inputLabel}>Последние 4 цифры виртуальной карты</Text>
+            <TextInput style={styles.input} value={cardLast4Draft} onChangeText={v => setCardLast4Draft(v.replace(/\\D/g, '').slice(0, 4))} placeholder="1234" placeholderTextColor={MUTED} keyboardType="number-pad" maxLength={4} />
+            <Text style={styles.smallText}>Меняется только оформление карты в MyWallet. Не вводи полный номер настоящей банковской карты.</Text>
+            <Button label="Сохранить" onPress={saveProfile} />
+            <Button label="Отмена" secondary onPress={() => setProfileVisible(false)} />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     );
   }
 
@@ -1606,14 +1683,16 @@ export default function App() {
     }
 
     return (
+      <View style={styles.transactionRowWrap}>
       <TouchableOpacity
         style={styles.transaction}
         onLongPress={() => deleteTransaction(item.id)}
+        delayLongPress={450}
         activeOpacity={0.75}
       >
         <View style={[
           styles.transactionIcon,
-          { backgroundColor: positive ? '#153B35' : '#302044' }
+          { backgroundColor: positive ? '#153B35' : '#1B302A' }
         ]}>
           <Text style={{ color, fontSize: 20, fontWeight: '900' }}>
             {transferTx ? '⇄' :
@@ -1632,6 +1711,10 @@ export default function App() {
           {sign}{money(item.amount)}
         </Text>
       </TouchableOpacity>
+      <TouchableOpacity style={styles.transactionDelete} onPress={() => deleteTransaction(item.id)} activeOpacity={0.7}>
+        <Text style={styles.transactionDeleteText}>×</Text>
+      </TouchableOpacity>
+      </View>
     );
   }
 
@@ -1668,7 +1751,7 @@ export default function App() {
           ))}
         </View>
 
-        <TouchableOpacity style={styles.calendarButton} onPress={openCalendar}>
+        <TouchableOpacity style={styles.calendarButton} onPress={openCalendar} activeOpacity={0.75}>
           <Text style={styles.calendarIcon}>▦</Text>
           <View style={{ flex: 1 }}>
             <Text style={styles.calendarButtonTitle}>Выбрать даты</Text>
@@ -1693,7 +1776,7 @@ export default function App() {
     while (days.length % 7) days.push(null);
 
     return (
-      <Modal visible={calendarVisible} transparent animationType="fade"
+      <Modal visible={calendarVisible} transparent animationType="fade" presentationStyle="overFullScreen"
         onRequestClose={() => setCalendarVisible(false)}>
         <View style={styles.calendarOverlay}>
           <View style={styles.calendarModal}>
@@ -1705,7 +1788,7 @@ export default function App() {
             </View>
 
             <Text style={styles.calendarInstruction}>
-              {calendarStep === 'start' ? 'Выбери начальную дату' : 'Выбери конечную дату'}
+              {calendarStep === 'start' ? 'Шаг 1 из 2 · выбери начальную дату' : calendarStep === 'done' ? 'Даты выбраны · нажми «Применить»' : 'Шаг 2 из 2 · выбери конечную дату'}
             </Text>
 
             <View style={styles.calendarMonthRow}>
@@ -1749,6 +1832,7 @@ export default function App() {
             </View>
 
             <Button label="Применить период" onPress={applyCalendar} />
+            <Button label="Сбросить даты" secondary onPress={() => { setDateFrom(null); setDateTo(null); setPeriod('all'); setCalendarVisible(false); }} />
             <Button label="Отмена" secondary onPress={() => setCalendarVisible(false)} />
           </View>
         </View>
@@ -1819,6 +1903,11 @@ export default function App() {
   function Home() {
     return (
       <>
+        <View style={styles.welcomeBlock}>
+          <Text style={styles.welcomeTitle}>Добро пожаловать, {data.profileName || 'Рузмат'}!</Text>
+          <Text style={styles.welcomeSubtitle}>Твои финансы — под контролем. Хорошего дня!</Text>
+          <TouchableOpacity onPress={openProfileEditor} style={styles.editProfileLink}><Text style={styles.editProfileLinkText}>Изменить имя и карту</Text></TouchableOpacity>
+        </View>
         <Animated.View style={{
           opacity: homeEntrance,
           transform: [{
@@ -1828,7 +1917,7 @@ export default function App() {
             })
           }]
         }}>
-          <LinearGradient colors={['#68419A', '#39205E', '#1B102E']} style={styles.balanceCard}>
+          <LinearGradient colors={['#246B55', '#194C3D', '#0E2B23']} style={styles.balanceCard}>
             <View style={styles.bankCardTop}>
               <Text style={styles.bankCardBrand}>MY WALLET</Text>
               <Text style={styles.bankCardSymbol}>✦</Text>
@@ -1839,12 +1928,12 @@ export default function App() {
               <View style={styles.chipLineVertical} />
             </View>
 
-            <Text style={styles.bankCardNumber}>••••  ••••  ••••  4444</Text>
+            <Text style={styles.bankCardNumber}>••••  ••••  ••••  {data.cardLast4 || '4444'}</Text>
 
             <View style={styles.bankCardBottom}>
               <View>
                 <Text style={styles.cardCaption}>CARDHOLDER</Text>
-                <Text style={styles.cardHolderName}>ABDUVALIEV RUZMAT</Text>
+                <Text style={styles.cardHolderName}>{(data.profileName || 'Рузмат').toLocaleUpperCase('ru-RU')}</Text>
               </View>
               <Text style={styles.bankCardCurrency}>KZT</Text>
             </View>
@@ -1927,7 +2016,7 @@ export default function App() {
           Управляй деньгами на разных счетах
         </Text>
 
-        <LinearGradient colors={['#58318B', '#281441']} style={styles.savingsSummary}>
+        <LinearGradient colors={['#246B55', '#102D24']} style={styles.savingsSummary}>
           <Text style={styles.balanceLabel}>ОБЩИЙ БАЛАНС ВСЕХ СЧЕТОВ</Text>
           <AnimatedMoney value={balance} style={styles.balance} />
           <Text style={styles.balanceHint}>
@@ -2051,17 +2140,12 @@ export default function App() {
         <Text style={styles.inputLabel}>Категория</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           {categoryOptions.map(c => (
-            <TouchableOpacity key={c} onPress={() => setCategoryFilter(c)}
-              style={[
-                styles.periodButton,
-                categoryFilter === c && styles.periodButtonActive,
-                { marginRight: 7 }
-              ]}>
-              <Text style={[
-                styles.periodButtonText,
-                categoryFilter === c && styles.periodButtonTextActive
-              ]}>{c === 'all' ? 'Все категории' : c}</Text>
-            </TouchableOpacity>
+            <View key={c} style={[styles.categoryFilterChip, categoryFilter === c && styles.categoryFilterChipActive]}>
+              <TouchableOpacity onPress={() => setCategoryFilter(c)} style={{ paddingVertical: 9, paddingLeft: 12, paddingRight: c === 'all' ? 12 : 5 }}>
+                <Text style={[styles.periodButtonText, categoryFilter === c && styles.periodButtonTextActive]}>{c === 'all' ? 'Все категории' : c}</Text>
+              </TouchableOpacity>
+              {c !== 'all' && <TouchableOpacity onPress={() => deleteCategory(c)} style={styles.categoryRemoveButton} accessibilityLabel={`Удалить категорию ${c}`}><Text style={styles.categoryRemoveText}>×</Text></TouchableOpacity>}
+            </View>
           ))}
         </ScrollView>
 
@@ -2131,7 +2215,7 @@ export default function App() {
   function Savings() {
     return (
       <>
-        <LinearGradient colors={['#58318B', '#281441']} style={styles.savingsSummary}>
+        <LinearGradient colors={['#246B55', '#102D24']} style={styles.savingsSummary}>
           <Text style={styles.balanceLabel}>ВСЕГО НАКОПЛЕНО</Text>
           <AnimatedMoney value={savings} style={styles.balance} />
           <Text style={styles.balanceHint}>Свободные средства: {money(available)}</Text>
@@ -2366,7 +2450,7 @@ export default function App() {
       <>
         <PeriodFilter />
 
-        <LinearGradient colors={['#58318B', '#281441']} style={styles.savingsSummary}>
+        <LinearGradient colors={['#246B55', '#102D24']} style={styles.savingsSummary}>
           <Text style={styles.balanceLabel}>РАСХОДЫ ЗА ПЕРИОД</Text>
           <AnimatedMoney value={periodExpenses} style={styles.balance} />
           <Text style={styles.balanceHint}>Доходы: {money(periodIncome)}</Text>
@@ -2880,7 +2964,7 @@ export default function App() {
 
   if (!loaded || !introDone) {
     return (
-      <LinearGradient colors={[BG, '#281441', BG]} style={styles.intro}>
+      <LinearGradient colors={[BG, '#102D24', BG]} style={styles.intro}>
         <StatusBar barStyle="light-content" backgroundColor={BG} />
         <Text style={styles.introSymbol}>✦</Text>
         <Text style={styles.introTitle}>DEUS VULT</Text>
@@ -2922,6 +3006,7 @@ export default function App() {
 
       <BottomNavigation />
       {EntryModal()}
+      {ProfileModal()}
       <CalendarModal />
     </SafeAreaView>
   );
@@ -2951,7 +3036,7 @@ const styles = StyleSheet.create({
     marginVertical: 19
   },
   introSubtitle: {
-    color: '#B9A5D5',
+    color: '#B8D4C7',
     fontSize: 11,
     letterSpacing: 5,
     fontWeight: '700'
@@ -2981,7 +3066,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center'
   },
   brandIconText: {
-    color: '#21152F',
+    color: '#10231D',
     fontSize: 19,
     fontWeight: '900'
   },
@@ -3002,7 +3087,7 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     backgroundColor: CARD,
     borderWidth: 1,
-    borderColor: '#63448A',
+    borderColor: '#3A8067',
     alignItems: 'center',
     justifyContent: 'center'
   },
@@ -3011,6 +3096,19 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '900'
   },
+  welcomeBlock: { marginBottom: 15, paddingHorizontal: 2, paddingTop: 2 },
+  welcomeTitle: { color: LIGHT, fontSize: 22, fontWeight: '900', letterSpacing: -0.4 },
+  welcomeSubtitle: { color: MUTED, fontSize: 12, marginTop: 5, lineHeight: 18 },
+  editProfileLink: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#19392E' },
+  editProfileLinkText: { color: GREEN, fontSize: 11, fontWeight: '800' },
+  transactionRowWrap: { flexDirection: 'row', alignItems: 'center' },
+  transactionDelete: { width: 32, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#351B24', borderWidth: 1, borderColor: '#71364D', marginLeft: 7 },
+  transactionDeleteText: { color: RED, fontSize: 23, fontWeight: '700', lineHeight: 26 },
+  categoryFilterChip: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, backgroundColor: CARD, borderWidth: 1, borderColor: '#315447', marginRight: 7, marginBottom: 5 },
+  categoryFilterChipActive: { backgroundColor: '#214B3C', borderColor: GREEN },
+  categoryRemoveButton: { width: 27, height: 34, alignItems: 'center', justifyContent: 'center' },
+  categoryRemoveText: { color: RED, fontSize: 19, fontWeight: '800' },
+  profileModalCard: { backgroundColor: '#14231F', padding: 23, paddingBottom: 28, borderRadius: 26, borderWidth: 1, borderColor: '#3A8067', width: '100%' },
   content: {
     flex: 1,
     paddingHorizontal: 18
@@ -3032,7 +3130,7 @@ const styles = StyleSheet.create({
     padding: 17,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: '#392850',
+    borderColor: '#27483D',
     marginBottom: 14
   },
   balanceCard: {
@@ -3041,7 +3139,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#986FD0'
+    borderColor: '#4C987B'
   },
   bankCardTop: {
     flexDirection: 'row',
@@ -3096,7 +3194,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end'
   },
   cardCaption: {
-    color: '#C8B4DF',
+    color: '#B8D4C7',
     fontSize: 9,
     letterSpacing: 1.5,
     marginBottom: 6
@@ -3114,7 +3212,7 @@ const styles = StyleSheet.create({
     letterSpacing: 2
   },
   balanceLabel: {
-    color: '#D9C6F2',
+    color: '#B8D4C7',
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.2
@@ -3126,7 +3224,7 @@ const styles = StyleSheet.create({
     marginVertical: 13
   },
   balanceHint: {
-    color: '#D6C4EB',
+    color: '#B8D4C7',
     fontSize: 12
   },
   balanceDivider: {
@@ -3187,12 +3285,12 @@ const styles = StyleSheet.create({
     marginTop: 12
   },
   secondaryButton: {
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderWidth: 1,
-    borderColor: '#7651A4'
+    borderColor: '#3A8067'
   },
   buttonText: {
-    color: '#24152F',
+    color: '#10231D',
     fontWeight: '900',
     fontSize: 13
   },
@@ -3241,7 +3339,7 @@ const styles = StyleSheet.create({
     borderRadius: 25,
     marginBottom: 18,
     borderWidth: 1,
-    borderColor: '#986FD0'
+    borderColor: '#4C987B'
   },
   goalTitle: {
     color: LIGHT,
@@ -3267,7 +3365,7 @@ const styles = StyleSheet.create({
   },
   progressBackground: {
     height: 9,
-    backgroundColor: '#342449',
+    backgroundColor: '#213A31',
     borderRadius: 10,
     overflow: 'hidden',
     marginVertical: 9
@@ -3297,7 +3395,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     backgroundColor: '#180F25',
     borderTopWidth: 1,
-    borderTopColor: '#392850',
+    borderTopColor: '#27483D',
     paddingTop: 8,
     paddingBottom: Platform.OS === 'ios' ? 9 : 12
   },
@@ -3317,7 +3415,7 @@ const styles = StyleSheet.create({
   tabIconActive: {
     backgroundColor: '#39264F',
     borderWidth: 1,
-    borderColor: '#7651A4'
+    borderColor: '#3A8067'
   },
   tabIcon: {
     fontSize: 19,
@@ -3339,14 +3437,14 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 29,
     borderTopRightRadius: 29,
     borderTopWidth: 1,
-    borderColor: '#7651A4',
+    borderColor: '#3A8067',
     maxHeight: '92%'
   },
   modalHandle: {
     width: 43,
     height: 4,
     borderRadius: 5,
-    backgroundColor: '#8D75A9',
+    backgroundColor: '#678B7A',
     alignSelf: 'center',
     marginBottom: 19
   },
@@ -3367,18 +3465,18 @@ const styles = StyleSheet.create({
     marginBottom: 8
   },
   input: {
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderWidth: 1,
-    borderColor: '#60447E',
+    borderColor: '#345E4F',
     color: LIGHT,
     borderRadius: 14,
     padding: 15,
     fontSize: 16
   },
   searchInput: {
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderWidth: 1,
-    borderColor: '#60447E',
+    borderColor: '#345E4F',
     color: LIGHT,
     borderRadius: 14,
     padding: 14,
@@ -3391,15 +3489,15 @@ const styles = StyleSheet.create({
     gap: 8
   },
   category: {
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderWidth: 1,
-    borderColor: '#49325F',
+    borderColor: '#2A493D',
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10
   },
   categoryActive: {
-    backgroundColor: '#513477',
+    backgroundColor: '#244C3E',
     borderColor: GOLD
   },
   filterCard: {
@@ -3421,12 +3519,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     paddingVertical: 9,
     borderRadius: 11,
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderWidth: 1,
-    borderColor: '#49325F'
+    borderColor: '#2A493D'
   },
   periodButtonActive: {
-    backgroundColor: '#513477',
+    backgroundColor: '#244C3E',
     borderColor: GOLD
   },
   periodButtonText: {
@@ -3440,12 +3538,12 @@ const styles = StyleSheet.create({
   calendarButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderRadius: 15,
     padding: 13,
     marginTop: 13,
     borderWidth: 1,
-    borderColor: '#60447E'
+    borderColor: '#345E4F'
   },
   calendarIcon: {
     color: GOLD,
@@ -3477,7 +3575,7 @@ const styles = StyleSheet.create({
     padding: 19,
     borderRadius: 25,
     borderWidth: 1,
-    borderColor: '#7651A4'
+    borderColor: '#3A8067'
   },
   calendarInstruction: {
     color: MUTED,
@@ -3500,7 +3598,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     alignItems: 'center',
     justifyContent: 'center'
   },
@@ -3540,7 +3638,7 @@ const styles = StyleSheet.create({
     fontWeight: '700'
   },
   budgetCard: {
-    borderColor: '#7651A4',
+    borderColor: '#3A8067',
     padding: 17
   },
   budgetTitle: {
@@ -3603,7 +3701,7 @@ const styles = StyleSheet.create({
   },
   chartBarBackground: {
     height: 8,
-    backgroundColor: '#342449',
+    backgroundColor: '#213A31',
     borderRadius: 8,
     overflow: 'hidden'
   },
@@ -3656,7 +3754,7 @@ const styles = StyleSheet.create({
     fontWeight: '900'
   },
   accountMiniCard: {
-    borderColor: '#7651A4'
+    borderColor: '#3A8067'
   },
   accountMiniRow: {
     flexDirection: 'row',
@@ -3726,17 +3824,17 @@ const styles = StyleSheet.create({
     backgroundColor: CARD,
     borderRadius: 17,
     borderWidth: 1,
-    borderColor: '#7651A4',
+    borderColor: '#3A8067',
     padding: 15,
     marginBottom: 14
   },
   notificationToggle: {
     paddingHorizontal: 13,
     paddingVertical: 10,
-    backgroundColor: '#302044',
+    backgroundColor: '#1B302A',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#7651A4'
+    borderColor: '#3A8067'
   },
   notificationToggleOn: {
     backgroundColor: '#153B35',
