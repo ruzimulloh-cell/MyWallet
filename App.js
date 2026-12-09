@@ -850,30 +850,34 @@ export default function App() {
   }
 
   function resetHistory() {
-    Alert.alert(
-      'Очистить историю?',
-      'Удалятся только доходы и расходы. Переводы, баланс, цели и накопления сохранятся.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Очистить',
-          style: 'destructive',
-          onPress: () => {
-            setData(p => ({
-              ...p,
-              transactions: p.transactions.filter(
-                t => !['income', 'expense'].includes(t.type)
-              )
-            }));
-            setPreset('all');
-            setSearch('');
-            setTypeFilter('all');
-            setCategoryFilter('all');
-            Alert.alert('Готово', 'История очищена, остатки счетов сохранены.');
-          }
-        }
-      ]
-    );
+    const message = 'Удалятся только доходы и расходы. Переводы, баланс, цели и накопления сохранятся.';
+    const clear = () => {
+      setData(p => ({
+        ...p,
+        transactions: p.transactions.filter(
+          t => !['income', 'expense'].includes(t.type)
+        )
+      }));
+      setPreset('all');
+      setSearch('');
+      setTypeFilter('all');
+      setCategoryFilter('all');
+      if (Platform.OS === 'web') {
+        window.alert('История очищена, остатки счетов сохранены.');
+      } else {
+        Alert.alert('Готово', 'История очищена, остатки счетов сохранены.');
+      }
+    };
+
+    if (Platform.OS === 'web') {
+      if (window.confirm('Очистить историю?\\n\\n' + message)) clear();
+      return;
+    }
+
+    Alert.alert('Очистить историю?', message, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Очистить', style: 'destructive', onPress: clear }
+    ]);
   }
 
   // Счета
@@ -1098,25 +1102,145 @@ export default function App() {
     Alert.alert('Сохранено', 'Долг добавлен в список.');
   }
 
-  function deleteDebt(debt) {
-    Alert.alert(
-      'Удалить долг?',
-      'Запись о долге будет удалена. Уже созданные операции и остатки счетов не изменятся.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: async () => {
-            await cancelDebtNotifications(debt);
-            setData(p => ({
-              ...p,
-              debts: p.debts.filter(d => d.id !== debt.id)
-            }));
-          }
-        }
-      ]
+  async function deleteDebt(debt) {
+    const message = 'Запись о долге будет удалена. Уже созданные операции и остатки счетов не изменятся.';
+    const remove = async () => {
+      await cancelDebtNotifications(debt);
+      setData(p => ({
+        ...p,
+        debts: p.debts.filter(d => d.id !== debt.id)
+      }));
+    };
+
+    if (Platform.OS === 'web') {
+      if (window.confirm('Удалить долг?\\n\\n' + message)) await remove();
+      return;
+    }
+
+    Alert.alert('Удалить долг?', message, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Удалить', style: 'destructive', onPress: remove }
+    ]);
+  }
+
+  function addDebtToCalendar(debt) {
+    if (!debt?.dueDate) {
+      if (Platform.OS === 'web') window.alert('Сначала укажи дату возврата долга.');
+      else Alert.alert('Нет даты', 'Сначала укажи дату возврата долга.');
+      return;
+    }
+
+    const due = parseDateKey(debt.dueDate);
+    if (Number.isNaN(due.getTime()) || dateKey(due) !== debt.dueDate) {
+      if (Platform.OS === 'web') window.alert('Проверь дату возврата долга.');
+      else Alert.alert('Ошибка даты', 'Проверь дату возврата долга.');
+      return;
+    }
+
+    const remaining = Math.max(0, Number(debt.amount || 0) - Number(debt.paid || 0));
+    if (remaining <= 0) {
+      if (Platform.OS === 'web') window.alert('Этот долг уже полностью погашен.');
+      else Alert.alert('Долг погашен', 'Для закрытого долга напоминание не требуется.');
+      return;
+    }
+
+    const reminders = [
+      {
+        date: new Date(due.getFullYear(), due.getMonth(), due.getDate() - 1, 9, 0, 0),
+        title: 'Завтра срок возврата долга'
+      },
+      {
+        date: new Date(due.getFullYear(), due.getMonth(), due.getDate(), 9, 0, 0),
+        title: 'Сегодня срок возврата долга'
+      }
+    ].filter(item => item.date > new Date());
+
+    if (!reminders.length) {
+      if (Platform.OS === 'web') window.alert('Дата возврата уже прошла. Измени дату долга, чтобы создать напоминание.');
+      else Alert.alert('Дата прошла', 'Измени дату долга, чтобы создать напоминание.');
+      return;
+    }
+
+    const pad = value => String(value).padStart(2, '0');
+    const toIcsDate = date =>
+      date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate()) +
+      'T' + pad(date.getHours()) + pad(date.getMinutes()) + '00';
+    const escapeIcs = value => String(value || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/\\r?\\n/g, '\\n')
+      .replace(/,/g, '\\,')
+      .replace(/;/g, '\\;');
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\\.\\d{3}/, '');
+    const description = escapeIcs(
+      debt.person + ' · ' + (debt.title || 'Долг') + ' · Остаток: ' + money(remaining)
     );
+
+    const events = reminders.map((item, index) => {
+      const end = new Date(item.date.getTime() + 30 * 60 * 1000);
+      const summary = escapeIcs(item.title);
+      return [
+        'BEGIN:VEVENT',
+        'UID:' + escapeIcs(debt.id) + '-' + index + '@mywallet.local',
+        'DTSTAMP:' + stamp,
+        'DTSTART:' + toIcsDate(item.date),
+        'DTEND:' + toIcsDate(end),
+        'SUMMARY:' + summary,
+        'DESCRIPTION:' + description,
+        'BEGIN:VALARM',
+        'TRIGGER:PT0M',
+        'ACTION:DISPLAY',
+        'DESCRIPTION:' + summary,
+        'END:VALARM',
+        'END:VEVENT'
+      ].join('\\r\\n');
+    });
+
+    const calendar = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//MyWallet//Debt reminders//RU',
+      'CALSCALE:GREGORIAN',
+      ...events,
+      'END:VCALENDAR'
+    ].join('\\r\\n');
+
+    const filename = 'MyWallet-debt-' + String(debt.id).replace(/[^a-zA-Z0-9_-]/g, '_') + '.ics';
+
+    if (Platform.OS === 'web') {
+      try {
+        const blob = new Blob([calendar], { type: 'text/calendar;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        window.alert('Файл напоминаний подготовлен. Открой его на iPhone и добавь события в календарь.');
+      } catch (error) {
+        window.alert('Не удалось создать файл календаря. Попробуй ещё раз.');
+      }
+      return;
+    }
+
+    (async () => {
+      try {
+        const uri = (FileSystem.cacheDirectory || FileSystem.documentDirectory) + filename;
+        await FileSystem.writeAsStringAsync(uri, calendar, { encoding: FileSystem.EncodingType.UTF8 });
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(uri, {
+            mimeType: 'text/calendar',
+            dialogTitle: 'Напоминания MyWallet',
+            UTI: 'com.apple.ical.ics'
+          });
+        } else {
+          Alert.alert('Файл создан', 'Файл календаря: ' + filename);
+        }
+      } catch (error) {
+        Alert.alert('Ошибка', 'Не удалось создать файл календаря.');
+      }
+    })();
   }
 
   function openDebtPayment(debt) {
@@ -2086,19 +2210,23 @@ export default function App() {
           <View style={{ flex: 1 }}>
             <Text style={styles.transactionTitle}>Напоминания о долгах</Text>
             <Text style={styles.smallText}>
-              {data.notificationsEnabled
-                ? 'Уведомления включены'
-                : 'Получай напоминания за день и в день возврата'}
+              {Platform.OS === 'web'
+                ? 'Добавляй события в календарь iPhone — без серверов и подписок.'
+                : data.notificationsEnabled
+                  ? 'Системные уведомления включены'
+                  : 'Получай напоминания за день и в день возврата'}
             </Text>
           </View>
-          <TouchableOpacity
-            style={[styles.notificationToggle, data.notificationsEnabled && styles.notificationToggleOn]}
-            onPress={data.notificationsEnabled ? disableNotifications : enableNotifications}
-          >
-            <Text style={styles.notificationToggleText}>
-              {data.notificationsEnabled ? 'Выкл.' : 'Включить'}
-            </Text>
-          </TouchableOpacity>
+          {Platform.OS !== 'web' && (
+            <TouchableOpacity
+              style={[styles.notificationToggle, data.notificationsEnabled && styles.notificationToggleOn]}
+              onPress={data.notificationsEnabled ? disableNotifications : enableNotifications}
+            >
+              <Text style={styles.notificationToggleText}>
+                {data.notificationsEnabled ? 'Выкл.' : 'Включить'}
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {!!overdueDebts && (
@@ -2161,6 +2289,11 @@ export default function App() {
                 {remaining > 0 && (
                   <TouchableOpacity onPress={() => openDebtPayment(debt)}>
                     <Text style={styles.link}>{isOwedToMe ? 'Получить платёж' : 'Погасить'}</Text>
+                  </TouchableOpacity>
+                )}
+                {!!debt.dueDate && remaining > 0 && (
+                  <TouchableOpacity onPress={() => addDebtToCalendar(debt)}>
+                    <Text style={styles.link}>В календарь</Text>
                   </TouchableOpacity>
                 )}
                 <TouchableOpacity onPress={() => openEditDebt(debt)}>
