@@ -870,7 +870,7 @@ export default function App() {
     };
 
     if (Platform.OS === 'web') {
-      if (window.confirm('Очистить историю?\\n\\n' + message)) clear();
+      if (window.confirm('Очистить историю? ' + message)) clear();
       return;
     }
 
@@ -1113,7 +1113,7 @@ export default function App() {
     };
 
     if (Platform.OS === 'web') {
-      if (window.confirm('Удалить долг?\\n\\n' + message)) await remove();
+      if (window.confirm('Удалить долг? ' + message)) await remove();
       return;
     }
 
@@ -1167,10 +1167,10 @@ export default function App() {
       'T' + pad(date.getHours()) + pad(date.getMinutes()) + '00';
     const escapeIcs = value => String(value || '')
       .replace(/\\/g, '\\\\')
-      .replace(/\\r?\\n/g, '\\n')
+      .replace(/\r?\n/g, '\\n')
       .replace(/,/g, '\\,')
       .replace(/;/g, '\\;');
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\\.\\d{3}/, '');
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const description = escapeIcs(
       debt.person + ' · ' + (debt.title || 'Долг') + ' · Остаток: ' + money(remaining)
     );
@@ -1192,7 +1192,7 @@ export default function App() {
         'DESCRIPTION:' + summary,
         'END:VALARM',
         'END:VEVENT'
-      ].join('\\r\\n');
+      ].join('\r\n');
     });
 
     const calendar = [
@@ -1202,7 +1202,7 @@ export default function App() {
       'CALSCALE:GREGORIAN',
       ...events,
       'END:VCALENDAR'
-    ].join('\\r\\n');
+      ].join('\r\n');
 
     const filename = 'MyWallet-debt-' + String(debt.id).replace(/[^a-zA-Z0-9_-]/g, '_') + '.ics';
 
