@@ -850,37 +850,28 @@ export default function App() {
   }
 
   function resetHistory() {
-    const clear = () => {
-      setData(p => ({
-        ...p,
-        transactions: p.transactions.filter(
-          t => !['income', 'expense'].includes(t.type)
-        )
-      }));
-      setPreset('all');
-      setSearch('');
-      setTypeFilter('all');
-      setCategoryFilter('all');
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        window.alert('История очищена, остатки счетов сохранены.');
-      } else {
-        Alert.alert('Готово', 'История очищена, остатки счетов сохранены.');
-      }
-    };
-
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      if (window.confirm('Удалятся только доходы и расходы. Переводы, баланс, цели и накопления сохранятся. Очистить историю?')) {
-        clear();
-      }
-      return;
-    }
-
     Alert.alert(
       'Очистить историю?',
       'Удалятся только доходы и расходы. Переводы, баланс, цели и накопления сохранятся.',
       [
         { text: 'Отмена', style: 'cancel' },
-        { text: 'Очистить', style: 'destructive', onPress: clear }
+        {
+          text: 'Очистить',
+          style: 'destructive',
+          onPress: () => {
+            setData(p => ({
+              ...p,
+              transactions: p.transactions.filter(
+                t => !['income', 'expense'].includes(t.type)
+              )
+            }));
+            setPreset('all');
+            setSearch('');
+            setTypeFilter('all');
+            setCategoryFilter('all');
+            Alert.alert('Готово', 'История очищена, остатки счетов сохранены.');
+          }
+        }
       ]
     );
   }
@@ -1108,27 +1099,22 @@ export default function App() {
   }
 
   function deleteDebt(debt) {
-    const remove = async () => {
-      await cancelDebtNotifications(debt);
-      setData(p => ({
-        ...p,
-        debts: p.debts.filter(d => d.id !== debt.id)
-      }));
-    };
-
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      if (window.confirm('Запись о долге будет удалена. Уже созданные операции и остатки счетов не изменятся. Удалить долг?')) {
-        remove().catch(() => window.alert('Не удалось удалить долг. Попробуй ещё раз.'));
-      }
-      return;
-    }
-
     Alert.alert(
       'Удалить долг?',
       'Запись о долге будет удалена. Уже созданные операции и остатки счетов не изменятся.',
       [
         { text: 'Отмена', style: 'cancel' },
-        { text: 'Удалить', style: 'destructive', onPress: remove }
+        {
+          text: 'Удалить',
+          style: 'destructive',
+          onPress: async () => {
+            await cancelDebtNotifications(debt);
+            setData(p => ({
+              ...p,
+              debts: p.debts.filter(d => d.id !== debt.id)
+            }));
+          }
+        }
       ]
     );
   }
